@@ -1,154 +1,343 @@
-# =========================================
-# PCI DSS WINDOWS AUDIT REPORT
-# =========================================
+# ==========================================
+# PCI DSS WINDOWS SECURITY AUDIT REPORT
+# Compatible: Windows 10 / Windows Server
+# ==========================================
 
-$Equipo = $env:COMPUTERNAME
-$Fecha = Get-Date -Format "yyyy-MM-dd_HH-mm"
+$ErrorActionPreference="SilentlyContinue"
 
-$BasePath = "$env:USERPROFILE\Desktop\PCI_AUDIT_$Equipo`_$Fecha"
-New-Item -ItemType Directory -Path $BasePath -Force | Out-Null
+$HostName=$env:COMPUTERNAME
+$Date=Get-Date -Format "yyyy-MM-dd_HH-mm"
+$Base="$env:USERPROFILE\Desktop\PCI_Audit_$HostName`_$Date"
 
-$HtmlFile = "$BasePath\Reporte_PCI_Auditoria.html"
-$PdfFile = "$BasePath\Reporte_PCI_Auditoria.pdf"
+New-Item -ItemType Directory $Base | Out-Null
 
-# =========================================
-# FIREWALL
-# =========================================
+$HTML="$Base\PCI_Audit_Report.html"
+$PDF="$Base\PCI_Audit_Report.pdf"
 
-$Firewall = Get-NetFirewallProfile | Select Name, Enabled
-
-# =========================================
-# PUERTOS ABIERTOS
-# =========================================
-
-$Puertos = Get-NetTCPConnection -State Listen | Select LocalAddress,LocalPort
-
-# =========================================
-# SERVICIOS
-# =========================================
-
-$Servicios = Get-Service | Where {$_.Status -eq "Running"} | Select Name,DisplayName
-
-# =========================================
-# USUARIOS LOCALES
-# =========================================
-
-$Usuarios = Get-LocalUser | Select Name,Enabled
-
-# =========================================
-# ADMINISTRADORES
-# =========================================
-
-$AdminGroupSID = "S-1-5-32-544"
-$AdminGroup = Get-LocalGroup | Where-Object {$_.SID -eq $AdminGroupSID}
-
-if ($AdminGroup) {
-    $Admins = Get-LocalGroupMember -Group $AdminGroup.Name | Select Name,ObjectClass
-} else {
-    $Admins = "No se pudo identificar el grupo de administradores"
+function Row($Control,$Status,$Evidence){
+@"
+<tr>
+<td>$Control</td>
+<td class='$Status'>$Status</td>
+<td>$Evidence</td>
+</tr>
+"@
 }
 
-# =========================================
-# POLITICA DE CONTRASEÑAS
-# =========================================
+$Results=@()
 
-$PasswordPolicy = net accounts
+# ==================================
+# INFORMACION DEL SISTEMA
+# ==================================
 
-# =========================================
-# EVENTOS DE SEGURIDAD
-# =========================================
+$OS=(Get-CimInstance Win32_OperatingSystem).Caption
+$Version=(Get-CimInstance Win32_OperatingSystem).Version
+$IP=(Get-NetIPAddress -AddressFamily IPv4 | Where {$_.IPAddress -notlike "169.*"} | Select -First 1).IPAddress
 
-$Eventos = Get-EventLog -LogName Security -Newest 20 | Select TimeGenerated,EventID,Message
+# ==================================
+# FIREWALL
+# ==================================
 
-# =========================================
-# PARCHES INSTALADOS
-# =========================================
+$Firewall=Get-NetFirewallProfile
 
-$Updates = Get-HotFix | Select HotFixID,InstalledOn
+if($Firewall.Enabled -contains $false){
+$Results+=Row "Firewall Enabled" "FAIL" "Firewall deshabilitado"
+}else{
+$Results+=Row "Firewall Enabled" "PASS" "Firewall activo"
+}
 
-# =========================================
+# ==================================
 # ANTIVIRUS
-# =========================================
+# ==================================
 
-$Antivirus = Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntivirusProduct | Select displayName
+$AV=Get-MpComputerStatus
 
-# =========================================
-# HTML REPORT
-# =========================================
+if($AV.AntivirusEnabled){
+$Results+=Row "Antivirus Protection" "PASS" "Windows Defender activo"
+}else{
+$Results+=Row "Antivirus Protection" "FAIL" "Antivirus deshabilitado"
+}
 
-$style = @"
-<style>
-body { font-family: Arial; background:#f4f6f7; margin:40px }
-h1 { color:#1a5276 }
-h2 { background:#1a5276;color:white;padding:5px }
-table { border-collapse: collapse; width:100% }
-th,td { border:1px solid #ccc;padding:6px;text-align:left }
-th { background:#2e86c1;color:white }
-</style>
-"@
+# ==================================
+# BITLOCKER
+# ==================================
 
-$html = @"
-<html>
-<head>
-$style
-</head>
+$BitLocker=Get-BitLockerVolume
 
-<body>
+if($BitLocker.ProtectionStatus -contains "On"){
+$Results+=Row "Disk Encryption (BitLocker)" "PASS" "BitLocker activo"
+}else{
+$Results+=Row "Disk Encryption (BitLocker)" "FAIL" "Disco sin cifrar"
+}
 
-<h1>PCI DSS Security Audit</h1>
+# ==================================
+# PASSWORD POLICY
+# ==================================
 
-<b>Equipo:</b> $Equipo <br>
-<b>Fecha:</b> $Fecha <br><br>
+$PassPolicy=net accounts
+$Results+=Row "Password Policy" "INFO" ($PassPolicy -join "<br>")
 
-<h2>Firewall y red</h2>
-$( $Firewall | ConvertTo-Html -Fragment )
+# ==================================
+# ACCOUNT LOCKOUT POLICY
+# ==================================
 
-<h3>Puertos abiertos</h3>
-$( $Puertos | ConvertTo-Html -Fragment )
+$Lockout=(net accounts | Select-String "Lockout")
+$Results+=Row "Account Lockout Policy" "INFO" ($Lockout -join "<br>")
 
-<h2>Configuración segura</h2>
+# ==================================
+# ADMINISTRADORES
+# ==================================
 
-<h3>Servicios activos</h3>
-$( $Servicios | ConvertTo-Html -Fragment )
+$Admins=Get-LocalGroupMember Administrators
+$AdminList=$Admins.Name -join "<br>"
+$Results+=Row "Local Administrators" "INFO" $AdminList
 
-<h2>Control de acceso</h2>
+# ==================================
+# USUARIOS PRIVILEGIADOS SOSPECHOSOS
+# ==================================
 
-<h3>Usuarios locales</h3>
-$( $Usuarios | ConvertTo-Html -Fragment )
+$Suspicious=@()
 
-<h3>Administradores</h3>
-$( $Admins | ConvertTo-Html -Fragment )
+foreach($user in $Admins){
 
-<h3>Políticas de contraseña</h3>
-<pre>$PasswordPolicy</pre>
+if($user.Name -notmatch "Administrator|Domain Admins"){
+$Suspicious+=$user.Name
+}
 
-<h2>Logging y monitoreo</h2>
+}
 
-<h3>Eventos recientes</h3>
-$( $Eventos | ConvertTo-Html -Fragment )
+if($Suspicious.Count -gt 0){
+$Results+=Row "Suspicious Privileged Accounts" "WARNING" ($Suspicious -join "<br>")
+}else{
+$Results+=Row "Suspicious Privileged Accounts" "PASS" "No suspicious privileged users"
+}
 
-<h2>Vulnerabilidades</h2>
+# ==================================
+# SERVICIOS ACTIVOS
+# ==================================
 
-<h3>Parches instalados</h3>
-$( $Updates | ConvertTo-Html -Fragment )
+$Services=Get-Service | Where {$_.Status -eq "Running"} | Select -First 20
 
-<h3>Antivirus</h3>
-$( $Antivirus | ConvertTo-Html -Fragment )
+$ServList=$Services | ForEach-Object{
+"$($_.Name) - $($_.DisplayName)"
+}
 
-</body>
-</html>
-"@
+$Results+=Row "Active Services (Top 20)" "INFO" ($ServList -join "<br>")
 
-$html | Out-File $HtmlFile -Encoding utf8
+# ==================================
+# WINDOWS PATCHES INSTALADOS
+# ==================================
 
-# =========================================
-# CONVERTIR HTML A PDF
-# =========================================
+$Hotfix=Get-HotFix | Sort InstalledOn -Descending | Select -First 10
 
-$Edge = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+$PatchList=$Hotfix | ForEach-Object{
+"$($_.HotFixID) - Installed: $($_.InstalledOn)"
+}
 
-Start-Process $Edge -ArgumentList "--headless --disable-gpu --print-to-pdf=$PdfFile $HtmlFile" -Wait
+if($PatchList.Count -gt 0){
 
-Write-Host ""
-Write-Host "Reporte generado en:"
-Write-Host $PdfFile
+$Results+=Row "Installed Security Patches (Top 10)" "INFO" ($PatchList -join "<br>")
+
+$LastPatch=$Hotfix[0].InstalledOn
+$Results+=Row "Last Patch Installed Date" "INFO" $LastPatch
+
+}else{
+
+$Results+=Row "Installed Security Patches" "WARNING" "No patch information detected"
+
+}
+
+# ==================================
+# SERVICIOS VULNERABLES
+# ==================================
+
+$BadServices=@("Telnet","RemoteRegistry","SNMP")
+
+$Found=@()
+
+foreach($S in $BadServices){
+
+$Service=Get-Service -Name $S -ErrorAction SilentlyContinue
+
+if($Service -and $Service.Status -eq "Running"){
+$Found+="$S RUNNING"
+}
+
+}
+
+if($Found.Count -eq 0){
+$Results+=Row "Vulnerable Services" "PASS" "No vulnerable services detected"
+}else{
+$Results+=Row "Vulnerable Services" "FAIL" ($Found -join "<br>")
+}
+
+# ==================================
+# PUERTOS ABIERTOS
+# ==================================
+
+$Ports=Get-NetTCPConnection -State Listen | Select LocalAddress,LocalPort -Unique
+
+$PortList=$Ports | ForEach-Object{
+"$($_.LocalAddress):$($_.LocalPort)"
+}
+
+$Results+=Row "Open Listening Ports" "INFO" ($PortList -join "<br>")
+
+# ==================================
+# PUERTOS CRITICOS
+# ==================================
+
+$CriticalPorts=@(3389,445,21,23,25)
+
+$FoundCritical=@()
+
+foreach($p in $Ports){
+
+if($CriticalPorts -contains $p.LocalPort){
+$FoundCritical+="$($p.LocalPort) OPEN"
+}
+
+}
+
+if($FoundCritical.Count -gt 0){
+$Results+=Row "Critical Ports Exposure" "WARNING" ($FoundCritical -join "<br>")
+}else{
+$Results+=Row "Critical Ports Exposure" "PASS" "No critical ports exposed"
+}
+
+# ==================================
+# SMBv1
+# ==================================
+
+$SMB=Get-WindowsOptionalFeature -Online -FeatureName SMB1Protocol
+
+if($SMB.State -eq "Enabled"){
+$Results+=Row "SMBv1 Protocol" "FAIL" "SMBv1 habilitado"
+}else{
+$Results+=Row "SMBv1 Protocol" "PASS" "SMBv1 deshabilitado"
+}
+
+# ==================================
+# TLS 1.0 / 1.1
+# ==================================
+
+$TLSIssues=@()
+
+$TLS10="HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Server"
+$TLS11="HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Server"
+
+$TLS10Value=(Get-ItemProperty -Path $TLS10 -Name Enabled -ErrorAction SilentlyContinue).Enabled
+$TLS11Value=(Get-ItemProperty -Path $TLS11 -Name Enabled -ErrorAction SilentlyContinue).Enabled
+
+if($TLS10Value -eq 1){$TLSIssues+="TLS 1.0 ENABLED"}
+if($TLS11Value -eq 1){$TLSIssues+="TLS 1.1 ENABLED"}
+
+if($TLSIssues.Count -gt 0){
+$Results+=Row "Insecure TLS Versions" "FAIL" ($TLSIssues -join "<br>")
+}else{
+$Results+=Row "Insecure TLS Versions" "PASS" "TLS 1.0 / 1.1 disabled"
+}
+
+# ==================================
+# TLS 1.2
+# ==================================
+
+$TLS12="HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Server"
+$TLS12Value=(Get-ItemProperty -Path $TLS12 -Name Enabled -ErrorAction SilentlyContinue).Enabled
+
+if($TLS12Value -eq 1){
+$Results+=Row "Secure TLS Version" "PASS" "TLS 1.2 enabled"
+}else{
+$Results+=Row "Secure TLS Version" "WARNING" "TLS 1.2 not detected"
+}
+
+# ==================================
+# RDP
+# ==================================
+
+$RDP=(Get-ItemProperty "HKLM:\System\CurrentControlSet\Control\Terminal Server").fDenyTSConnections
+
+if($RDP -eq 0){
+$Results+=Row "Remote Desktop" "WARNING" "RDP habilitado"
+}else{
+$Results+=Row "Remote Desktop" "PASS" "RDP deshabilitado"
+}
+
+# ==================================
+# RDP SEGURIDAD
+# ==================================
+
+$NLA=(Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp").UserAuthentication
+
+if($NLA -eq 1){
+$Results+=Row "RDP Network Level Authentication" "PASS" "NLA enabled"
+}else{
+$Results+=Row "RDP Network Level Authentication" "FAIL" "NLA disabled (insecure RDP)"
+}
+
+# ==================================
+# LOGIN EXITOSOS
+# ==================================
+
+$Success=Get-WinEvent -FilterHashtable @{LogName="Security";ID=4624} -MaxEvents 10
+
+$SuccessList=$Success | ForEach-Object{
+"$($_.TimeCreated) - Successful login"
+}
+
+$Results+=Row "Successful Logins" "INFO" ($SuccessList -join "<br>")
+
+# ==================================
+# LOGIN FALLIDOS
+# ==================================
+
+$Fail=Get-WinEvent -FilterHashtable @{LogName="Security";ID=4625} -MaxEvents 10
+
+$FailList=$Fail | ForEach-Object{
+"$($_.TimeCreated) - Failed login"
+}
+
+if($FailList.Count -gt 0){
+$Results+=Row "Failed Logins" "WARNING" ($FailList -join "<br>")
+}else{
+$Results+=Row "Failed Logins" "PASS" "No failed logins detected"
+}
+
+# ==================================
+# HTML
+# ==================================
+
+$Style="<style>body{font-family:Segoe UI;margin:40px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #ddd;padding:10px}th{background:#203864;color:white}.PASS{background:#c6efce}.FAIL{background:#ffc7ce}.WARNING{background:#ffe699}.INFO{background:#ddebf7}</style>"
+
+$Page="<html><head>$Style</head><body>
+<h1>PCI DSS Windows Security Audit</h1>
+<h3>System Information</h3>
+<table>
+<tr><td>Host</td><td>$HostName</td></tr>
+<tr><td>Operating System</td><td>$OS</td></tr>
+<tr><td>Version</td><td>$Version</td></tr>
+<tr><td>IP Address</td><td>$IP</td></tr>
+<tr><td>Audit Date</td><td>$Date</td></tr>
+</table>
+<br>
+<h3>Security Controls</h3>
+<table>
+<tr><th>Control</th><th>Status</th><th>Evidence</th></tr>
+$($Results -join "`n")
+</table>
+</body></html>"
+
+$Page | Out-File $HTML -Encoding utf8
+
+# EXPORTAR A PDF
+
+$Word=New-Object -ComObject Word.Application
+$Word.Visible=$false
+$Doc=$Word.Documents.Open($HTML)
+$Doc.SaveAs([ref]$PDF,[ref]17)
+$Doc.Close()
+$Word.Quit()
+
+Write-Host "AUDITORIA COMPLETADA"
+Write-Host "Reporte generado:"
+Write-Host $PDF
