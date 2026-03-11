@@ -41,9 +41,9 @@ $IP=(Get-NetIPAddress -AddressFamily IPv4 | Where {$_.IPAddress -notlike "169.*"
 $Firewall=Get-NetFirewallProfile
 
 if($Firewall.Enabled -contains $false){
-$Results+=Row "Firewall Enabled" "FAIL" "Firewall deshabilitado"
+$Results+=Row "Firewall Enabled" "FAIL" "Firewall disabled"
 }else{
-$Results+=Row "Firewall Enabled" "PASS" "Firewall activo"
+$Results+=Row "Firewall Enabled" "PASS" "Firewall active"
 }
 
 # ==================================
@@ -53,9 +53,9 @@ $Results+=Row "Firewall Enabled" "PASS" "Firewall activo"
 $AV=Get-MpComputerStatus
 
 if($AV.AntivirusEnabled){
-$Results+=Row "Antivirus Protection" "PASS" "Windows Defender activo"
+$Results+=Row "Antivirus Protection" "PASS" "Windows Defender active"
 }else{
-$Results+=Row "Antivirus Protection" "FAIL" "Antivirus deshabilitado"
+$Results+=Row "Antivirus Protection" "FAIL" "Antivirus disabled"
 }
 
 # ==================================
@@ -65,9 +65,9 @@ $Results+=Row "Antivirus Protection" "FAIL" "Antivirus deshabilitado"
 $BitLocker=Get-BitLockerVolume
 
 if($BitLocker.ProtectionStatus -contains "On"){
-$Results+=Row "Disk Encryption (BitLocker)" "PASS" "BitLocker activo"
+$Results+=Row "Disk Encryption (BitLocker)" "PASS" "BitLocker enabled"
 }else{
-$Results+=Row "Disk Encryption (BitLocker)" "FAIL" "Disco sin cifrar"
+$Results+=Row "Disk Encryption (BitLocker)" "FAIL" "Disk not encrypted"
 }
 
 # ==================================
@@ -99,11 +99,9 @@ $Results+=Row "Local Administrators" "INFO" $AdminList
 $Suspicious=@()
 
 foreach($user in $Admins){
-
 if($user.Name -notmatch "Administrator|Domain Admins"){
 $Suspicious+=$user.Name
 }
-
 }
 
 if($Suspicious.Count -gt 0){
@@ -128,9 +126,11 @@ $Results+=Row "Active Services (Top 20)" "INFO" ($ServList -join "<br>")
 # WINDOWS PATCHES INSTALADOS
 # ==================================
 
-$Hotfix=Get-HotFix | Sort InstalledOn -Descending | Select -First 10
+$Hotfix=Get-HotFix | Sort InstalledOn -Descending
 
-$PatchList=$Hotfix | ForEach-Object{
+$TopPatches=$Hotfix | Select -First 10
+
+$PatchList=$TopPatches | ForEach-Object{
 "$($_.HotFixID) - Installed: $($_.InstalledOn)"
 }
 
@@ -138,13 +138,31 @@ if($PatchList.Count -gt 0){
 
 $Results+=Row "Installed Security Patches (Top 10)" "INFO" ($PatchList -join "<br>")
 
-$LastPatch=$Hotfix[0].InstalledOn
+$LastPatch=$TopPatches[0].InstalledOn
 $Results+=Row "Last Patch Installed Date" "INFO" $LastPatch
 
 }else{
 
 $Results+=Row "Installed Security Patches" "WARNING" "No patch information detected"
 
+}
+
+# ==================================
+# PARCHES INSTALADOS ULTIMOS 30 DIAS
+# ==================================
+
+$LastMonth=(Get-Date).AddDays(-30)
+
+$RecentPatches=$Hotfix | Where-Object { $_.InstalledOn -ge $LastMonth }
+
+$RecentPatchList=$RecentPatches | ForEach-Object{
+"$($_.HotFixID) - Installed: $($_.InstalledOn)"
+}
+
+if($RecentPatchList.Count -gt 0){
+$Results+=Row "Patches Installed Last 30 Days" "PASS" ($RecentPatchList -join "<br>")
+}else{
+$Results+=Row "Patches Installed Last 30 Days" "WARNING" "No patches installed in last 30 days"
 }
 
 # ==================================
@@ -192,11 +210,9 @@ $CriticalPorts=@(3389,445,21,23,25)
 $FoundCritical=@()
 
 foreach($p in $Ports){
-
 if($CriticalPorts -contains $p.LocalPort){
 $FoundCritical+="$($p.LocalPort) OPEN"
 }
-
 }
 
 if($FoundCritical.Count -gt 0){
@@ -212,9 +228,9 @@ $Results+=Row "Critical Ports Exposure" "PASS" "No critical ports exposed"
 $SMB=Get-WindowsOptionalFeature -Online -FeatureName SMB1Protocol
 
 if($SMB.State -eq "Enabled"){
-$Results+=Row "SMBv1 Protocol" "FAIL" "SMBv1 habilitado"
+$Results+=Row "SMBv1 Protocol" "FAIL" "SMBv1 enabled"
 }else{
-$Results+=Row "SMBv1 Protocol" "PASS" "SMBv1 deshabilitado"
+$Results+=Row "SMBv1 Protocol" "PASS" "SMBv1 disabled"
 }
 
 # ==================================
@@ -258,21 +274,9 @@ $Results+=Row "Secure TLS Version" "WARNING" "TLS 1.2 not detected"
 $RDP=(Get-ItemProperty "HKLM:\System\CurrentControlSet\Control\Terminal Server").fDenyTSConnections
 
 if($RDP -eq 0){
-$Results+=Row "Remote Desktop" "WARNING" "RDP habilitado"
+$Results+=Row "Remote Desktop" "WARNING" "RDP enabled"
 }else{
-$Results+=Row "Remote Desktop" "PASS" "RDP deshabilitado"
-}
-
-# ==================================
-# RDP SEGURIDAD
-# ==================================
-
-$NLA=(Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp").UserAuthentication
-
-if($NLA -eq 1){
-$Results+=Row "RDP Network Level Authentication" "PASS" "NLA enabled"
-}else{
-$Results+=Row "RDP Network Level Authentication" "FAIL" "NLA disabled (insecure RDP)"
+$Results+=Row "Remote Desktop" "PASS" "RDP disabled"
 }
 
 # ==================================
